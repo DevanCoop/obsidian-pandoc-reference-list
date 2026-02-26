@@ -8,6 +8,236 @@ import { CSLList, PartialCSLEntry } from './types';
 
 export const DEFAULT_ZOTERO_PORT = '23119';
 
+// ─── Native Zotero API (Zotero 7/8, no BBT required) ────────────────────────
+
+export async function isZoteroRunningNative(
+  port: string = DEFAULT_ZOTERO_PORT
+): Promise<boolean> {
+  try {
+    const p = download(`http://127.0.0.1:${port}/connector/ping`);
+    const res = await Promise.race([
+      p,
+      new Promise<null>((res) => {
+        getGlobal().setTimeout(() => {
+          res(null);
+          p.destroy();
+        }, 500);
+      }),
+    ]);
+    return res?.toString()?.includes('Zotero') ?? false;
+  } catch {
+    return false;
+  }
+}
+
+export async function getZUserGroupsNative(
+  port: string = DEFAULT_ZOTERO_PORT
+): Promise<Array<{ id: number; name: string }>> {
+  if (!(await isZoteroRunningNative(port))) return null;
+
+  // The local Zotero API always exposes the user's own library as group 1
+  const groups: Array<{ id: number; name: string }> = [
+    { id: 1, name: 'My Library' },
+  ];
+
+  try {
+    const res = await download(
+      `http://127.0.0.1:${port}/api/users/0/groups`
+    );
+    const data = JSON.parse(res.toString());
+    if (Array.isArray(data)) {
+      for (const g of data) {
+        const gd = g.data || g;
+        if (gd.id && gd.name) {
+          groups.push({ id: gd.id, name: gd.name });
+        }
+      }
+    }
+  } catch {
+    // Groups endpoint may fail; user library still works
+  }
+
+  return groups;
+}
+
+async function fetchAllCSLJSON(
+  port: string,
+  groupId: number
+): Promise<CSLList> {
+  const PAGE_SIZE = 100;
+  let start = 0;
+  const allItems: CSLList = [];
+  const basePath =
+    groupId === 1
+      ? `/api/users/0/items/top`
+      : `/api/groups/${groupId}/items/top`;
+
+  while (true) {
+    const url = `http://127.0.0.1:${port}${basePath}?format=csljson&limit=${PAGE_SIZE}&start=${start}`;
+    const res = await download(url);
+    const items = JSON.parse(res.toString()) as CSLList;
+
+    if (!items?.length) break;
+
+    // Ensure each item uses citation-key as id
+    for (const item of items) {
+      const ck = (item as any)['citation-key'];
+      if (ck) {
+        item.id = ck;
+      }
+    }
+
+    allItems.push(...items);
+
+    if (items.length < PAGE_SIZE) break;
+    start += PAGE_SIZE;
+  }
+
+  return allItems;
+}
+
+export async function getZBibNative(
+  port: string = DEFAULT_ZOTERO_PORT,
+  cacheDir: string,
+  groupId: number,
+  loadCached?: boolean
+) {
+  const isRunning = await isZoteroRunningNative(port);
+  const cached = path.join(cacheDir, `zotero-library-${groupId}.json`);
+
+  ensureDir(cacheDir);
+  if (loadCached || !isRunning) {
+    if (fs.existsSync(cached)) {
+      return applyGroupID(
+        JSON.parse(fs.readFileSync(cached).toString()) as CSLList,
+        groupId
+      );
+    }
+    if (!isRunning) {
+      return null;
+    }
+  }
+
+  const items = await fetchAllCSLJSON(port, groupId);
+  const str = JSON.stringify(items);
+  fs.writeFileSync(cached, str);
+
+  return applyGroupID(items, groupId);
+}
+
+export async function refreshZBibNative(
+  port: string = DEFAULT_ZOTERO_PORT,
+  cacheDir: string,
+  groupId: number,
+  sinceVersion: number
+) {
+  if (!(await isZoteroRunningNative(port))) {
+    return null;
+  }
+
+  const cached = path.join(cacheDir, `zotero-library-${groupId}.json`);
+  ensureDir(cacheDir);
+  if (!fs.existsSync(cached)) {
+    return null;
+  }
+
+  // Use Zotero's version-based sync
+  const basePath =
+    groupId === 1
+      ? `/api/users/0/items/top`
+      : `/api/groups/${groupId}/items/top`;
+  const url = `http://127.0.0.1:${port}${basePath}?format=csljson&since=${sinceVersion}`;
+
+  let mList: CSLList;
+  try {
+    const res = await download(url);
+    mList = JSON.parse(res.toString()) as CSLList;
+  } catch {
+    return null;
+  }
+
+  if (!mList?.length) {
+    return null;
+  }
+
+  const modified: Map<string, PartialCSLEntry> = new Map();
+  const newKeys: Set<string> = new Set();
+
+  for (const mod of mList) {
+    const ck = (mod as any)['citation-key'] || mod.id;
+    if (ck) {
+      mod.id = ck;
+    }
+    if (!mod.id) continue;
+    modified.set(mod.id, mod);
+    newKeys.add(mod.id);
+  }
+
+  const list = JSON.parse(fs.readFileSync(cached).toString()) as CSLList;
+
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (modified.has(item.id)) {
+      newKeys.delete(item.id);
+      list[i] = modified.get(item.id);
+    }
+  }
+
+  for (const key of newKeys) {
+    list.push(modified.get(key));
+  }
+
+  fs.writeFileSync(cached, JSON.stringify(list));
+
+  return {
+    list: applyGroupID(list, groupId),
+    modified,
+  };
+}
+
+export async function getItemJSONFromCiteKeysNative(
+  port: string = DEFAULT_ZOTERO_PORT,
+  citeKeys: string[],
+  _libraryID: number
+) {
+  if (!(await isZoteroRunningNative(port))) return null;
+
+  // Fetch items one by one by searching for each citekey
+  // The native API doesn't have a citekey lookup, so we search
+  const items: any[] = [];
+
+  for (const key of citeKeys) {
+    try {
+      const res = await download(
+        `http://127.0.0.1:${port}/api/users/0/items?format=json&q=${encodeURIComponent(key)}&limit=10`
+      );
+      const data = JSON.parse(res.toString());
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          const d = item.data || item;
+          if (d.citationKey === key) {
+            items.push({
+              citekey: key,
+              citationKey: key,
+              select: `zotero://select/library/items/${d.key}`,
+              attachments: (d.attachments || []).map((a: any) => ({
+                path: a.path || '',
+              })),
+            });
+            break;
+          }
+        }
+      }
+    } catch {
+      // Skip failures for individual items
+    }
+  }
+
+  return items.length ? items : null;
+}
+
+// ─── end native Zotero API ──────────────────────────────────────────────────
+
 function ensureDir(dir: string) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });

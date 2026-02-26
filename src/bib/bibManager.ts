@@ -9,8 +9,11 @@ import {
   getCSLLocale,
   getCSLStyle,
   getItemJSONFromCiteKeys,
+  getItemJSONFromCiteKeysNative,
   getZBib,
+  getZBibNative,
   refreshZBib,
+  refreshZBibNative,
 } from './helpers';
 import {
   PromiseCapability,
@@ -374,10 +377,12 @@ export class BibManager {
     const { settings, cacheDir } = this.plugin;
     if (!settings.zoteroGroups?.length) return;
 
+    const fetchFn = settings.useNativeZoteroAPI ? getZBibNative : getZBib;
+
     const bib: PartialCSLEntry[] = [];
     for (const group of settings.zoteroGroups) {
       try {
-        const list = await getZBib(
+        const list = await fetchFn(
           settings.zoteroPort,
           cacheDir,
           group.id,
@@ -431,12 +436,16 @@ export class BibManager {
     const { settings, cacheDir } = this.plugin;
     if (!settings.zoteroGroups?.length) return;
 
+    const refreshFn = settings.useNativeZoteroAPI
+      ? refreshZBibNative
+      : refreshZBib;
+
     const bib: PartialCSLEntry[] = [];
     const modifiedEntries: Map<string, PartialCSLEntry> = new Map();
 
     for (const group of settings.zoteroGroups) {
       try {
-        const res = await refreshZBib(
+        const res = await refreshFn(
           settings.zoteroPort,
           cacheDir,
           group.id,
@@ -778,10 +787,14 @@ export class BibManager {
       }
     });
 
+    const fetchItemsFn = this.plugin.settings.useNativeZoteroAPI
+      ? getItemJSONFromCiteKeysNative
+      : getItemJSONFromCiteKeys;
+
     for (const id of Object.keys(queries)) {
       const groupId = Number(id);
       try {
-        const items = await getItemJSONFromCiteKeys(
+        const items = await fetchItemsFn(
           this.plugin.settings.zoteroPort,
           queries[groupId],
           groupId

@@ -51,6 +51,7 @@ export interface ReferenceListSettings {
   pullFromZotero?: boolean;
   zoteroPort?: string;
   zoteroGroups: ZoteroGroup[];
+  useNativeZoteroAPI?: boolean;
 }
 
 export class ReferenceListSettingsTab extends PluginSettingTab {

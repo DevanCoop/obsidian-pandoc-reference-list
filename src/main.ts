@@ -28,7 +28,7 @@ import { PromiseCapability, fixPath, getVaultRoot } from './helpers';
 import path from 'path';
 import { BibManager } from './bib/bibManager';
 import { CiteSuggest } from './citeSuggest/citeSuggest';
-import { isZoteroRunning } from './bib/helpers';
+import { isZoteroRunning, isZoteroRunningNative } from './bib/helpers';
 
 export default class ReferenceList extends Plugin {
   settings: ReferenceListSettings;
@@ -346,7 +346,9 @@ export default class ReferenceList extends Plugin {
           !bib &&
           cache?.source === this.bibManager &&
           settings.pullFromZotero &&
-          !(await isZoteroRunning(settings.zoteroPort)) &&
+          !(await (settings.useNativeZoteroAPI
+            ? isZoteroRunningNative
+            : isZoteroRunning)(settings.zoteroPort)) &&
           this.bibManager.fileCache.get(activeView.file)?.keys.size
         ) {
           view?.setMessage(t('Cannot connect to Zotero'));

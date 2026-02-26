@@ -2,7 +2,11 @@ import React from 'react';
 import ReferenceList from 'src/main';
 import { SettingItem } from './SettingItem';
 import { t } from 'src/lang/helpers';
-import { DEFAULT_ZOTERO_PORT, getZUserGroups } from 'src/bib/helpers';
+import {
+  DEFAULT_ZOTERO_PORT,
+  getZUserGroups,
+  getZUserGroupsNative,
+} from 'src/bib/helpers';
 
 function validateGroups(
   plugin: ReferenceList,
@@ -24,6 +28,9 @@ export function ZoteroPullSetting({ plugin }: { plugin: ReferenceList }) {
   const [isEnabled, setIsEnabled] = React.useState(
     !!plugin.settings.pullFromZotero
   );
+  const [useNative, setUseNative] = React.useState(
+    !!plugin.settings.useNativeZoteroAPI
+  );
   const [possibleGroups, setPossibleGroups] = React.useState(
     plugin.settings.zoteroGroups
   );
@@ -34,29 +41,36 @@ export function ZoteroPullSetting({ plugin }: { plugin: ReferenceList }) {
 
   const pullUserGroups = React.useCallback(async () => {
     try {
-      const groups = await getZUserGroups(
-        plugin.settings.zoteroPort ?? DEFAULT_ZOTERO_PORT
-      );
+      const port = plugin.settings.zoteroPort ?? DEFAULT_ZOTERO_PORT;
+      const groups = plugin.settings.useNativeZoteroAPI
+        ? await getZUserGroupsNative(port)
+        : await getZUserGroups(port);
       validateGroups(plugin, groups);
       setPossibleGroups(groups);
       setConnected(true);
     } catch {
       setConnected(false);
     }
-  }, []);
+  }, [useNative]);
 
   React.useEffect(() => {
     pullUserGroups();
-  }, []);
+  }, [useNative]);
 
   return (
     <>
       <div className="pwc-setting-item setting-item">
         <SettingItem
           name={t('Pull bibliography from Zotero')}
-          description={t(
-            'When enabled, bibliography data will be pulled from Zotero rather than a bibliography file. The Better Bibtex plugin must be installed in Zotero.'
-          )}
+          description={
+            useNative
+              ? t(
+                  'When enabled, bibliography data will be pulled directly from Zotero using the native API (Zotero 7/8). No additional plugins required.'
+                )
+              : t(
+                  'When enabled, bibliography data will be pulled from Zotero rather than a bibliography file. The Better Bibtex plugin must be installed in Zotero.'
+                )
+          }
         >
           <div
             onClick={() => {
@@ -78,6 +92,27 @@ export function ZoteroPullSetting({ plugin }: { plugin: ReferenceList }) {
           />
         </SettingItem>
       </div>
+      {!isEnabled ? null : (
+        <div className="pwc-setting-item setting-item">
+          <SettingItem
+            name={t('Use native Zotero API (no Better BibTeX required)')}
+            description={t(
+              'Use the built-in Zotero 7/8 API with native citation keys instead of Better BibTeX. Enable this if you do not have Better BibTeX installed.'
+            )}
+          >
+            <div
+              onClick={() => {
+                setUseNative((cur) => {
+                  plugin.settings.useNativeZoteroAPI = !cur;
+                  plugin.saveSettings(() => plugin.bibManager.reinit(true));
+                  return !cur;
+                });
+              }}
+              className={`checkbox-container${useNative ? ' is-enabled' : ''}`}
+            />
+          </SettingItem>
+        </div>
+      )}
       {connected ? null : (
         <div className="pwc-setting-item setting-item">
           <SettingItem
